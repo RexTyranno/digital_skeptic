@@ -1,9 +1,3 @@
-#!/usr/bin/env python3
-"""
-Digital Skeptic AI - Open Source News Analysis Tool
-No API keys required - uses only open source libraries
-"""
-
 import requests
 from bs4 import BeautifulSoup
 import nltk
@@ -110,35 +104,95 @@ class DigitalSkeptic:
     def scrape_article(self, url):
         """Scrape article from URL with fallback to local file"""
         try:
-            headers = {
-                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
-            }
-            response = requests.get(url, headers=headers, timeout=10)
-            response.raise_for_status()
+            # First, try using newspaper library for better article extraction
+            article = Article(url)
+            article.download()
+            article.parse()
             
-            soup = BeautifulSoup(response.content, 'html.parser')
-            
-            # Extract title
-            title_tag = soup.find('title')
-            title = title_tag.text.strip() if title_tag else 'Unknown Article'
-            
-            # Extract article text
-            paragraphs = soup.find_all('p')
-            text = ' '.join([p.get_text().strip() for p in paragraphs if p.get_text().strip()])
+            # Get title and text from newspaper
+            title = article.title if article.title else 'Unknown Article'
+            text = article.text if article.text else ''
             
             # Clean up text
-            text = re.sub(r'\s+', ' ', text)
-            text = text[:8000]  # Limit length
+            text = re.sub(r'\s+', ' ', text.strip())
             
-            if len(text) < 200:
-                raise Exception("Article too short or extraction failed")
-                
+            # Validate article content
+            if len(text) < 200 or not title:
+                raise Exception("Article extraction insufficient, trying fallback method")
+            
+            # Limit length for analysis
+            text = text[:8000]
+            
+            print(f"Successfully extracted article: {len(text)} characters")
             return title, text
             
         except Exception as e:
-            print(f"Web scraping failed: {e}")
-            print("Falling back to sample article...")
-            return self._load_fallback_article()
+            print(f"Newspaper extraction failed: {e}")
+            print(f"Error details: {type(e).__name__}: {str(e)}")
+            print("Trying BeautifulSoup fallback...")
+            
+            # Fallback to improved BeautifulSoup extraction
+            try:
+                headers = {
+                    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36'
+                }
+                response = requests.get(url, headers=headers, timeout=15)
+                response.raise_for_status()
+                
+                soup = BeautifulSoup(response.content, 'html.parser')
+                
+                # Remove unwanted elements
+                for element in soup(['script', 'style', 'nav', 'header', 'footer', 'aside', 'menu']):
+                    element.decompose()
+                
+                # Extract title
+                title_tag = soup.find('title')
+                title = title_tag.text.strip() if title_tag else 'Unknown Article'
+                
+                # Try to find main content area first
+                main_content = None
+                
+                # Look for common article containers
+                article_selectors = [
+                    'article', '[role="main"]', '.article-content', '.post-content', 
+                    '.entry-content', '.content', '#content', '.article-body',
+                    '.story-content', '.news-content'
+                ]
+                
+                for selector in article_selectors:
+                    content_elem = soup.select_one(selector)
+                    if content_elem:
+                        main_content = content_elem
+                        break
+                
+                # If no main content found, fall back to all paragraphs
+                if main_content:
+                    paragraphs = main_content.find_all('p')
+                else:
+                    paragraphs = soup.find_all('p')
+                
+                # Extract and clean text
+                text_parts = []
+                for p in paragraphs:
+                    p_text = p.get_text().strip()
+                    if len(p_text) > 20:  # Skip very short paragraphs (likely nav/ads)
+                        text_parts.append(p_text)
+                
+                text = ' '.join(text_parts)
+                text = re.sub(r'\s+', ' ', text)
+                text = text[:8000]  # Limit length
+                
+                if len(text) < 200:
+                    raise Exception("Article too short or extraction failed")
+                
+                print(f"BeautifulSoup extraction successful: {len(text)} characters")
+                return title, text
+                
+            except Exception as e2:
+                print(f"BeautifulSoup extraction also failed: {e2}")
+                print(f"Error details: {type(e2).__name__}: {str(e2)}")
+                print("Falling back to sample article...")
+                return self._load_fallback_article()
 
     def _load_fallback_article(self):
         """Load sample article from local file"""
@@ -156,13 +210,15 @@ class DigitalSkeptic:
         Critics point out that similar policies in neighboring countries have faced significant challenges. The government has not yet released detailed implementation plans or cost estimates.
         """
         
-        # Try to read from file first
-        if os.path.exists('sample_article.txt'):
-            with open('sample_article.txt', 'r', encoding='utf-8') as f:
-                content = f.read()
-                lines = content.split('\n')
-                title = lines[0].replace('TITLE:', '').strip() if lines else 'Sample Article'
-                text = '\n'.join(lines[1:]).strip() if len(lines) > 1 else content
+        # Try to read from test file first, then sample file
+        for filename in ['test_article.txt', 'sample_article.txt']:
+            if os.path.exists(filename):
+                with open(filename, 'r', encoding='utf-8') as f:
+                    content = f.read()
+                    lines = content.split('\n')
+                    title = lines[0].replace('TITLE:', '').strip() if lines else 'Sample Article'
+                    text = '\n'.join(lines[1:]).strip() if len(lines) > 1 else content
+                    break
         else:
             lines = sample_content.strip().split('\n')
             title = lines[0].replace('TITLE:', '').strip()
@@ -355,8 +411,8 @@ class DigitalSkeptic:
             print("Enhancing questions with local LLM...")
             questions = self._enhance_questions_with_llm(text, questions, title)
         
-        # Limit to 5-6 most relevant questions
-        return questions[:6]
+        # Limit to 3-4 most relevant questions
+        return questions[:4]
 
     def _extract_entities(self, text):
         """Extract named entities using spaCy if available, fallback to regex"""
@@ -604,9 +660,29 @@ def main():
     
     # Get URL from user
     if len(sys.argv) > 1:
-        url = sys.argv[1]
+        # Check for sample flag
+        if sys.argv[1] in ['--sample', '-s', 'sample']:
+            url = ""
+        else:
+            url = sys.argv[1]
     else:
-        url = input("Enter the URL of a news article (or press Enter for sample): ").strip()
+        # Check if running in an interactive terminal
+        try:
+            if sys.stdin.isatty():
+                # Interactive mode - prompt for input with timeout handling
+                try:
+                    url = input("Enter the URL of a news article (or press Enter for sample): ").strip()
+                except (EOFError, KeyboardInterrupt):
+                    url = ""
+            else:
+                # Non-interactive mode or piped input - try to read from stdin
+                try:
+                    url = sys.stdin.read().strip()
+                except:
+                    url = ""
+        except:
+            # Fallback - assume non-interactive
+            url = ""
     
     if not url:
         print("Using sample article...")
